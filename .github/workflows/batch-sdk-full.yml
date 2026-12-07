@@ -1,0 +1,39 @@
+name: Batch signing SDK full suite
+on:
+  push:
+    branches: [validation/batch-sdk-full]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Reserve Supabase ports
+        run: |
+          reserved_ports=$(sysctl -n net.ipv4.ip_local_reserved_ports)
+          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved_ports:+${reserved_ports},}54320-54329"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build storage client
+        run: pnpm nx build @supabase/storage-js
+      - name: Full storage client suite with disposable Supabase stack
+        run: pnpm nx test:storage storage-js
+        timeout-minutes: 15
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+          sysctl net.ipv4.ip_local_port_range net.ipv4.ip_local_reserved_ports
+      - name: Remove test stack
+        if: always()
+        run: pnpm exec supabase stop --no-backup --workdir packages/core/storage-js/test
