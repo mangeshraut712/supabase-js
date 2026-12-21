@@ -1,0 +1,53 @@
+name: Supabase Realtime array integration check
+on:
+  push:
+    branches: [checks/realtime-array-3124]
+permissions:
+  contents: read
+jobs:
+  integration:
+    if: github.repository == 'mangeshraut712/supabase-js'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NX_DAEMON: 'false'
+      NX_NO_CLOUD: 'true'
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 624daad44d9eca6480b2f32e22cb6ce669c4b965
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Verify the PR tree and install locked dependencies
+        run: |
+          test "$(git rev-parse 'HEAD^{tree}')" = 62b7cc13fe9adb4a9bf1a0cf9c7e3a68df714a80
+          pnpm --filter @supabase-js/source --filter '@supabase/supabase-js...' install --frozen-lockfile
+          pnpm exec supabase --version
+      - name: Build the client and its dependencies
+        run: pnpm nx run supabase-js:build --skip-nx-cache
+      - name: Start the local test services on the runner
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/arraycheck"
+          cp -R packages/core/supabase-js/supabase "$RUNNER_TEMP/arraycheck/"
+          sed -i '1i project_id = "arraycheck"' "$RUNNER_TEMP/arraycheck/supabase/config.toml"
+          if ! pnpm exec supabase start --workdir "$RUNNER_TEMP/arraycheck" --exclude studio,postgres-meta,imgproxy,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/stack.log" 2>&1; then
+            docker ps -a --format '{{.Names}} {{.Status}}'
+            grep -Ei 'failed|error|unhealthy' "$RUNNER_TEMP/stack.log" | grep -Eiv 'secret|token|password|key|https?://|jwt|eyJ' | tail -10 || true
+            exit 1
+          fi
+          docker exec -i supabase_db_arraycheck psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          truncate public.todos cascade;
+          insert into storage.buckets (id, name, public) values ('test-bucket','test-bucket',false) on conflict (id) do nothing;
+          select count(*) from public.todos;
+          SQL
+      - name: Run SDK Jest tests including live integrations
+        run: pnpm --filter @supabase/supabase-js run test:run
+      - name: Run Realtime tests
+        if: success() || failure()
+        run: pnpm --filter @supabase/realtime-js run test
